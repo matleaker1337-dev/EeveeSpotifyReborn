@@ -3,18 +3,11 @@
 	AbilityVFX (server) -- Patch 19
 	===============================
 	Серверные визуальные эффекты (VFX) для всех способностей.
-	Создаёт Part-based + ParticleEmitter + Light эффекты прямо в Workspace,
+	Part-based + ParticleEmitter + Light эффекты в Workspace,
 	реплицируемые автоматически на клиент.
 
-	Каждая способность получает свой визуал:
-		- Fireball     : взрыв (огненная вспышка + расширяющееся кольцо + частицы)
-		- TimeLock     : ледяной импульс (голубое кольцо + заморозка на врагах)
-		- PoisonNova   : ядовитое облако (зелёное кольцо + зелёные частицы)
-		- EchoSlam     : ударная волна (оранжевое кольцо + земляной удар)
-		- Whirlwind    : вихрь (вращающиеся части вокруг игрока)
-		- HealPulse    : лечение (зелёное свечение + поднимающиеся частицы)
-
-	Все эффекты самоуничтожаются через заданное время.
+	ВАЖНО: все ParticleEmitter используют Texture (rbxasset или assetId)
+	для гарантированной отрисовки.
 
 	API:
 		AbilityVFX.FireballExplosion(position, radius)
@@ -26,11 +19,17 @@
 ]]
 
 local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
 local AbilityVFX = {}
 
 local VFX_FOLDER_NAME = "AbilityVFX"
+
+-- Roblox built-in particle textures (работают без загрузки ассетов):
+local PARTICLE_TEXTURE = "rbxasset://textures/particles/sparkles_main.dds"
+local SMOKE_TEXTURE = "rbxasset://textures/particles/smoke_main.dds"
+local FIRE_TEXTURE = "rbxasset://textures/particles/fire_main.dds"
 
 local function getVfxFolder(): Folder
 	local existing = Workspace:FindFirstChild(VFX_FOLDER_NAME)
@@ -43,11 +42,42 @@ local function getVfxFolder(): Folder
 	return folder
 end
 
+local function log(fmt: string, ...)
+	print(("[AbilityVFX] " .. fmt):format(...))
+end
+
 ----------------------------------------------------------------
--- Утилиты создания эффектов
+-- Утилиты
 ----------------------------------------------------------------
 
-local function makeRing(center: Vector3, color: Color3, radius: number, lifetime: number)
+local function makeAnchor(position: Vector3, size: Vector3?): Part
+	local p = Instance.new("Part")
+	p.Name = "VFX_Anchor"
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanQuery = false
+	p.CanTouch = false
+	p.Transparency = 1
+	p.Size = size or Vector3.new(1, 1, 1)
+	p.CFrame = CFrame.new(position)
+	p.Parent = getVfxFolder()
+	return p
+end
+
+local function cleanup(part: Instance, delay: number)
+	task.delay(delay, function()
+		if part.Parent then part:Destroy() end
+	end)
+end
+
+local function makeExpandingRing(
+	center: Vector3,
+	color: Color3,
+	targetRadius: number,
+	expandTime: number,
+	fadeTime: number,
+	height: number?
+)
 	local ring = Instance.new("Part")
 	ring.Name = "VFX_Ring"
 	ring.Shape = Enum.PartType.Cylinder
@@ -57,41 +87,36 @@ local function makeRing(center: Vector3, color: Color3, radius: number, lifetime
 	ring.CanTouch = false
 	ring.Material = Enum.Material.Neon
 	ring.Color = color
-	ring.Transparency = 0.3
-	ring.Size = Vector3.new(0.5, 1, 1)
-	ring.CFrame = CFrame.new(center.X, center.Y + 0.5, center.Z)
+	ring.Transparency = 0.1
+	local h = height or 1
+	ring.Size = Vector3.new(h, 2, 2)
+	ring.CFrame = CFrame.new(center.X, center.Y + 0.3, center.Z)
 		* CFrame.Angles(0, 0, math.rad(90))
 	ring.Parent = getVfxFolder()
 
-	local targetDiam = radius * 2
+	local diam = targetRadius * 2
 	TweenService:Create(ring, TweenInfo.new(
-		lifetime * 0.6,
-		Enum.EasingStyle.Quad,
-		Enum.EasingDirection.Out
+		expandTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out
 	), {
-		Size = Vector3.new(0.5, targetDiam, targetDiam),
-		Transparency = 0.8,
+		Size = Vector3.new(h, diam, diam),
+		Transparency = 0.5,
 	}):Play()
 
-	task.delay(lifetime * 0.6, function()
+	task.delay(expandTime, function()
 		if ring.Parent then
 			TweenService:Create(ring, TweenInfo.new(
-				lifetime * 0.4,
-				Enum.EasingStyle.Linear
+				fadeTime, Enum.EasingStyle.Linear
 			), {
 				Transparency = 1,
 			}):Play()
 		end
 	end)
 
-	task.delay(lifetime, function()
-		if ring.Parent then ring:Destroy() end
-	end)
-
+	cleanup(ring, expandTime + fadeTime + 0.1)
 	return ring
 end
 
-local function makeFlash(center: Vector3, color: Color3, range: number, lifetime: number)
+local function makeBigFlash(center: Vector3, color: Color3, size: number, brightness: number, lifetime: number)
 	local flash = Instance.new("Part")
 	flash.Name = "VFX_Flash"
 	flash.Shape = Enum.PartType.Ball
@@ -101,105 +126,32 @@ local function makeFlash(center: Vector3, color: Color3, range: number, lifetime
 	flash.CanTouch = false
 	flash.Material = Enum.Material.Neon
 	flash.Color = color
-	flash.Transparency = 0.5
-	flash.Size = Vector3.new(2, 2, 2)
+	flash.Transparency = 0.2
+	flash.Size = Vector3.new(size, size, size)
 	flash.CFrame = CFrame.new(center)
 	flash.Parent = getVfxFolder()
 
 	local light = Instance.new("PointLight")
-	light.Brightness = 3
+	light.Brightness = brightness
 	light.Color = color
-	light.Range = range
+	light.Range = size * 3
 	light.Parent = flash
 
 	TweenService:Create(flash, TweenInfo.new(
-		lifetime,
-		Enum.EasingStyle.Quad,
-		Enum.EasingDirection.Out
+		lifetime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out
 	), {
-		Size = Vector3.new(range * 0.5, range * 0.5, range * 0.5),
+		Size = Vector3.new(size * 3, size * 3, size * 3),
 		Transparency = 1,
 	}):Play()
 
 	TweenService:Create(light, TweenInfo.new(
-		lifetime,
-		Enum.EasingStyle.Quad,
-		Enum.EasingDirection.Out
+		lifetime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out
 	), {
 		Brightness = 0,
 	}):Play()
 
-	task.delay(lifetime, function()
-		if flash.Parent then flash:Destroy() end
-	end)
-
+	cleanup(flash, lifetime + 0.1)
 	return flash
-end
-
-local function makeParticleBurst(parent: BasePart, color1: Color3, color2: Color3, count: number, lifetime: number)
-	local emitter = Instance.new("ParticleEmitter")
-	emitter.Name = "VFX_Particles"
-	emitter.Color = ColorSequence.new(color1, color2)
-	emitter.Size = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 1.5),
-		NumberSequenceKeypoint.new(0.5, 2.5),
-		NumberSequenceKeypoint.new(1, 0),
-	})
-	emitter.Transparency = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 0.2),
-		NumberSequenceKeypoint.new(0.7, 0.5),
-		NumberSequenceKeypoint.new(1, 1),
-	})
-	emitter.Lifetime = NumberRange.new(0.4, lifetime)
-	emitter.Speed = NumberRange.new(8, 20)
-	emitter.SpreadAngle = Vector2.new(180, 180)
-	emitter.Rate = 0
-	emitter.RotSpeed = NumberRange.new(-120, 120)
-	emitter.LightEmission = 0.8
-	emitter.LightInfluence = 0.3
-	emitter.Parent = parent
-
-	emitter:Emit(count)
-
-	task.delay(lifetime + 0.5, function()
-		if emitter.Parent then emitter:Destroy() end
-	end)
-
-	return emitter
-end
-
-local function makeGroundDecal(center: Vector3, color: Color3, radius: number, lifetime: number)
-	local decal = Instance.new("Part")
-	decal.Name = "VFX_GroundDecal"
-	decal.Shape = Enum.PartType.Cylinder
-	decal.Anchored = true
-	decal.CanCollide = false
-	decal.CanQuery = false
-	decal.CanTouch = false
-	decal.Material = Enum.Material.Neon
-	decal.Color = color
-	decal.Transparency = 0.4
-	decal.Size = Vector3.new(0.3, radius * 2, radius * 2)
-	decal.CFrame = CFrame.new(center.X, center.Y - 0.3, center.Z)
-		* CFrame.Angles(0, 0, math.rad(90))
-	decal.Parent = getVfxFolder()
-
-	task.delay(lifetime * 0.6, function()
-		if decal.Parent then
-			TweenService:Create(decal, TweenInfo.new(
-				lifetime * 0.4,
-				Enum.EasingStyle.Linear
-			), {
-				Transparency = 1,
-			}):Play()
-		end
-	end)
-
-	task.delay(lifetime, function()
-		if decal.Parent then decal:Destroy() end
-	end)
-
-	return decal
 end
 
 ----------------------------------------------------------------
@@ -207,83 +159,107 @@ end
 ----------------------------------------------------------------
 
 function AbilityVFX.FireballExplosion(position: Vector3, radius: number)
-	local lifetime = 1.2
+	log("FireballExplosion at (%.1f, %.1f, %.1f) r=%d", position.X, position.Y, position.Z, radius)
 
-	-- Fire flash
-	makeFlash(
-		position,
-		Color3.fromRGB(255, 100, 30),
-		radius * 2.5,
-		0.5
-	)
+	-- 1) Яркая вспышка (большая, заметная)
+	makeBigFlash(position, Color3.fromRGB(255, 120, 30), radius * 0.8, 5, 0.6)
 
-	-- Expanding shockwave ring
-	makeRing(
-		position,
-		Color3.fromRGB(255, 140, 40),
-		radius * 1.5,
-		0.6
-	)
+	-- 2) Внутренняя белая вспышка
+	makeBigFlash(position, Color3.fromRGB(255, 240, 200), radius * 0.3, 8, 0.3)
 
-	-- Secondary inner ring
-	makeRing(
-		position,
-		Color3.fromRGB(255, 80, 20),
-		radius * 0.8,
-		0.4
-	)
+	-- 3) Расширяющееся огненное кольцо
+	makeExpandingRing(position, Color3.fromRGB(255, 100, 20), radius * 1.8, 0.4, 0.4, 2)
 
-	-- Fire particles
-	local particleAnchor = Instance.new("Part")
-	particleAnchor.Name = "VFX_FireParticles"
-	particleAnchor.Anchored = true
-	particleAnchor.CanCollide = false
-	particleAnchor.CanQuery = false
-	particleAnchor.CanTouch = false
-	particleAnchor.Transparency = 1
-	particleAnchor.Size = Vector3.new(1, 1, 1)
-	particleAnchor.CFrame = CFrame.new(position)
-	particleAnchor.Parent = getVfxFolder()
+	-- 4) Внутреннее кольцо
+	makeExpandingRing(position, Color3.fromRGB(255, 60, 10), radius, 0.3, 0.3, 1.5)
 
-	makeParticleBurst(
-		particleAnchor,
-		Color3.fromRGB(255, 180, 50),
-		Color3.fromRGB(255, 60, 10),
-		40,
-		lifetime
-	)
+	-- 5) Огненные частицы (burst)
+	local fireAnchor = makeAnchor(position, Vector3.new(3, 3, 3))
 
-	-- Smoke particles (darker, longer lasting)
-	local smoke = Instance.new("ParticleEmitter")
-	smoke.Name = "VFX_Smoke"
-	smoke.Color = ColorSequence.new(
-		Color3.fromRGB(80, 60, 40),
-		Color3.fromRGB(30, 25, 20)
-	)
-	smoke.Size = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 2),
-		NumberSequenceKeypoint.new(0.5, 5),
-		NumberSequenceKeypoint.new(1, 8),
+	local fireEmitter = Instance.new("ParticleEmitter")
+	fireEmitter.Name = "VFX_Fire"
+	fireEmitter.Texture = FIRE_TEXTURE
+	fireEmitter.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 220, 100)),
+		ColorSequenceKeypoint.new(0.4, Color3.fromRGB(255, 120, 30)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(200, 40, 10)),
 	})
-	smoke.Transparency = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 0.4),
-		NumberSequenceKeypoint.new(0.5, 0.7),
+	fireEmitter.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 3),
+		NumberSequenceKeypoint.new(0.3, 5),
 		NumberSequenceKeypoint.new(1, 1),
 	})
-	smoke.Lifetime = NumberRange.new(0.8, 1.5)
-	smoke.Speed = NumberRange.new(4, 12)
-	smoke.SpreadAngle = Vector2.new(180, 80)
-	smoke.Rate = 0
-	smoke.RotSpeed = NumberRange.new(-60, 60)
-	smoke.LightEmission = 0
-	smoke.LightInfluence = 1
-	smoke.Parent = particleAnchor
+	fireEmitter.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0),
+		NumberSequenceKeypoint.new(0.5, 0.3),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	fireEmitter.Lifetime = NumberRange.new(0.4, 1.0)
+	fireEmitter.Speed = NumberRange.new(15, 35)
+	fireEmitter.SpreadAngle = Vector2.new(180, 180)
+	fireEmitter.Rate = 0
+	fireEmitter.RotSpeed = NumberRange.new(-200, 200)
+	fireEmitter.LightEmission = 1
+	fireEmitter.LightInfluence = 0
+	fireEmitter.Parent = fireAnchor
 
-	smoke:Emit(20)
+	fireEmitter:Emit(50)
 
-	task.delay(lifetime + 1, function()
-		if particleAnchor.Parent then particleAnchor:Destroy() end
-	end)
+	-- 6) Дым (поднимается вверх)
+	local smokeEmitter = Instance.new("ParticleEmitter")
+	smokeEmitter.Name = "VFX_Smoke"
+	smokeEmitter.Texture = SMOKE_TEXTURE
+	smokeEmitter.Color = ColorSequence.new(
+		Color3.fromRGB(60, 50, 40),
+		Color3.fromRGB(20, 18, 15)
+	)
+	smokeEmitter.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 3),
+		NumberSequenceKeypoint.new(0.5, 7),
+		NumberSequenceKeypoint.new(1, 10),
+	})
+	smokeEmitter.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.3),
+		NumberSequenceKeypoint.new(0.5, 0.6),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	smokeEmitter.Lifetime = NumberRange.new(1.0, 2.0)
+	smokeEmitter.Speed = NumberRange.new(5, 15)
+	smokeEmitter.SpreadAngle = Vector2.new(60, 60)
+	smokeEmitter.Acceleration = Vector3.new(0, 8, 0)
+	smokeEmitter.Rate = 0
+	smokeEmitter.RotSpeed = NumberRange.new(-30, 30)
+	smokeEmitter.LightEmission = 0
+	smokeEmitter.LightInfluence = 1
+	smokeEmitter.Parent = fireAnchor
+
+	smokeEmitter:Emit(25)
+
+	-- 7) Искры (мелкие яркие частицы)
+	local sparks = Instance.new("ParticleEmitter")
+	sparks.Name = "VFX_Sparks"
+	sparks.Texture = PARTICLE_TEXTURE
+	sparks.Color = ColorSequence.new(Color3.fromRGB(255, 255, 150))
+	sparks.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.5),
+		NumberSequenceKeypoint.new(1, 0),
+	})
+	sparks.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	sparks.Lifetime = NumberRange.new(0.3, 0.8)
+	sparks.Speed = NumberRange.new(20, 50)
+	sparks.SpreadAngle = Vector2.new(180, 180)
+	sparks.Rate = 0
+	sparks.LightEmission = 1
+	sparks.LightInfluence = 0
+	sparks.Drag = 3
+	sparks.Parent = fireAnchor
+
+	sparks:Emit(40)
+
+	cleanup(fireAnchor, 3)
 end
 
 ----------------------------------------------------------------
@@ -291,67 +267,92 @@ end
 ----------------------------------------------------------------
 
 function AbilityVFX.TimeLockPulse(origin: Vector3, radius: number, duration: number)
-	local iceBlue = Color3.fromRGB(120, 200, 255)
-	local iceCyan = Color3.fromRGB(180, 240, 255)
+	log("TimeLockPulse at (%.1f, %.1f, %.1f) r=%d d=%.1f", origin.X, origin.Y, origin.Z, radius, duration)
 
-	-- Main expanding ice ring
-	makeRing(origin, iceBlue, radius, 0.8)
+	local iceBlue = Color3.fromRGB(100, 180, 255)
+	local iceCyan = Color3.fromRGB(170, 230, 255)
+	local iceWhite = Color3.fromRGB(220, 245, 255)
 
-	-- Secondary frost ring
+	-- 1) Главное расширяющееся кольцо
+	makeExpandingRing(origin, iceBlue, radius, 0.5, 0.5, 2)
+
+	-- 2) Второе кольцо (чуть позже)
 	task.delay(0.1, function()
-		makeRing(origin, iceCyan, radius * 0.7, 0.6)
+		makeExpandingRing(origin, iceCyan, radius * 0.7, 0.4, 0.3, 1)
 	end)
 
-	-- Central flash
-	makeFlash(origin, iceCyan, radius * 0.6, 0.4)
+	-- 3) Центральная вспышка
+	makeBigFlash(origin, iceWhite, 4, 6, 0.5)
 
-	-- Ice ground decal showing AoE zone
-	local zoneDecal = makeGroundDecal(origin, iceBlue, radius, duration)
-	zoneDecal.Transparency = 0.7
+	-- 4) Ледяной декал на земле (показывает зону, живёт весь duration)
+	local decal = Instance.new("Part")
+	decal.Name = "VFX_IceZone"
+	decal.Shape = Enum.PartType.Cylinder
+	decal.Anchored = true
+	decal.CanCollide = false
+	decal.CanQuery = false
+	decal.CanTouch = false
+	decal.Material = Enum.Material.Ice
+	decal.Color = iceBlue
+	decal.Transparency = 0.5
+	decal.Size = Vector3.new(0.3, radius * 2, radius * 2)
+	decal.CFrame = CFrame.new(origin.X, origin.Y - 0.2, origin.Z)
+		* CFrame.Angles(0, 0, math.rad(90))
+	decal.Parent = getVfxFolder()
 
-	-- Ice crystal particles
-	local particleAnchor = Instance.new("Part")
-	particleAnchor.Name = "VFX_IceParticles"
-	particleAnchor.Anchored = true
-	particleAnchor.CanCollide = false
-	particleAnchor.CanQuery = false
-	particleAnchor.CanTouch = false
-	particleAnchor.Transparency = 1
-	particleAnchor.Size = Vector3.new(radius * 2, 2, radius * 2)
-	particleAnchor.CFrame = CFrame.new(origin)
-	particleAnchor.Parent = getVfxFolder()
+	local decalLight = Instance.new("SurfaceLight")
+	decalLight.Brightness = 0.8
+	decalLight.Color = iceBlue
+	decalLight.Range = radius
+	decalLight.Face = Enum.NormalId.Top
+	decalLight.Parent = decal
+
+	task.delay(duration * 0.7, function()
+		if decal.Parent then
+			TweenService:Create(decal, TweenInfo.new(
+				duration * 0.3, Enum.EasingStyle.Linear
+			), { Transparency = 1 }):Play()
+		end
+	end)
+	cleanup(decal, duration + 0.5)
+
+	-- 5) Ледяные частицы (sparkle burst)
+	local iceAnchor = makeAnchor(origin, Vector3.new(radius, 3, radius))
 
 	local iceParticles = Instance.new("ParticleEmitter")
 	iceParticles.Name = "VFX_Ice"
+	iceParticles.Texture = PARTICLE_TEXTURE
 	iceParticles.Color = ColorSequence.new(iceCyan, iceBlue)
 	iceParticles.Size = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 0.5),
-		NumberSequenceKeypoint.new(0.3, 1.2),
+		NumberSequenceKeypoint.new(0, 1),
+		NumberSequenceKeypoint.new(0.3, 2),
 		NumberSequenceKeypoint.new(1, 0),
 	})
 	iceParticles.Transparency = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 0.1),
-		NumberSequenceKeypoint.new(0.6, 0.4),
+		NumberSequenceKeypoint.new(0, 0),
+		NumberSequenceKeypoint.new(0.5, 0.3),
 		NumberSequenceKeypoint.new(1, 1),
 	})
-	iceParticles.Lifetime = NumberRange.new(0.6, 1.5)
-	iceParticles.Speed = NumberRange.new(2, 8)
-	iceParticles.SpreadAngle = Vector2.new(180, 30)
+	iceParticles.Lifetime = NumberRange.new(0.5, 1.5)
+	iceParticles.Speed = NumberRange.new(3, 12)
+	iceParticles.SpreadAngle = Vector2.new(180, 60)
 	iceParticles.Rate = 0
 	iceParticles.RotSpeed = NumberRange.new(-90, 90)
-	iceParticles.LightEmission = 0.6
-	iceParticles.LightInfluence = 0.3
-	iceParticles.Parent = particleAnchor
+	iceParticles.LightEmission = 0.7
+	iceParticles.LightInfluence = 0.2
+	iceParticles.Parent = iceAnchor
 
-	iceParticles:Emit(30)
+	iceParticles:Emit(40)
 
-	-- Floating ice shards (small parts rising up)
-	for i = 1, 8 do
-		local angle = (i / 8) * math.pi * 2
-		local dist = radius * 0.4 + math.random() * radius * 0.5
+	cleanup(iceAnchor, 3)
+
+	-- 6) Ледяные столбы/осколки вокруг зоны
+	for i = 1, 10 do
+		local angle = (i / 10) * math.pi * 2
+		local dist = radius * 0.3 + math.random() * radius * 0.6
 		local shardPos = origin + Vector3.new(
 			math.cos(angle) * dist,
-			0.5,
+			0,
 			math.sin(angle) * dist
 		)
 
@@ -363,42 +364,40 @@ function AbilityVFX.TimeLockPulse(origin: Vector3, radius: number, duration: num
 		shard.CanTouch = false
 		shard.Material = Enum.Material.Ice
 		shard.Color = iceCyan
-		shard.Transparency = 0.2
-		local sz = 0.3 + math.random() * 0.7
-		shard.Size = Vector3.new(sz, sz * 2.5, sz)
-		shard.CFrame = CFrame.new(shardPos) * CFrame.Angles(
-			math.rad(math.random(-20, 20)),
-			math.rad(math.random(0, 360)),
-			math.rad(math.random(-20, 20))
-		)
+		shard.Transparency = 0.1
+		local w = 0.4 + math.random() * 0.8
+		local h = 1.5 + math.random() * 3
+		shard.Size = Vector3.new(w, h, w)
+		shard.CFrame = CFrame.new(shardPos.X, shardPos.Y - h * 0.5, shardPos.Z)
+			* CFrame.Angles(
+				math.rad(math.random(-15, 15)),
+				math.rad(math.random(0, 360)),
+				math.rad(math.random(-15, 15))
+			)
 		shard.Parent = getVfxFolder()
 
-		-- Rise up and fade
+		-- Вырастает из земли
 		TweenService:Create(shard, TweenInfo.new(
-			0.3, Enum.EasingStyle.Back, Enum.EasingDirection.Out
+			0.25, Enum.EasingStyle.Back, Enum.EasingDirection.Out
 		), {
-			CFrame = shard.CFrame + Vector3.new(0, 1.5 + math.random() * 2, 0),
+			CFrame = CFrame.new(shardPos.X, shardPos.Y + h * 0.5, shardPos.Z)
+				* shard.CFrame.Rotation,
 		}):Play()
 
-		-- Fade after freeze duration ends
-		task.delay(duration * 0.7, function()
+		-- Тает к концу заморозки
+		task.delay(duration * 0.65, function()
 			if shard.Parent then
 				TweenService:Create(shard, TweenInfo.new(
-					duration * 0.3, Enum.EasingStyle.Linear
+					duration * 0.35, Enum.EasingStyle.Linear
 				), {
 					Transparency = 1,
+					Size = Vector3.new(w * 0.3, h * 0.5, w * 0.3),
 				}):Play()
 			end
 		end)
 
-		task.delay(duration + 0.5, function()
-			if shard.Parent then shard:Destroy() end
-		end)
+		cleanup(shard, duration + 0.5)
 	end
-
-	task.delay(duration + 1, function()
-		if particleAnchor.Parent then particleAnchor:Destroy() end
-	end)
 end
 
 ----------------------------------------------------------------
@@ -406,97 +405,150 @@ end
 ----------------------------------------------------------------
 
 function AbilityVFX.PoisonNova(origin: Vector3, radius: number)
-	local poisonGreen = Color3.fromRGB(100, 220, 60)
-	local poisonDark = Color3.fromRGB(60, 160, 30)
-	local lifetime = 2.5
+	log("PoisonNova at (%.1f, %.1f, %.1f) r=%d", origin.X, origin.Y, origin.Z, radius)
 
-	-- Main poison ring
-	makeRing(origin, poisonGreen, radius, 0.8)
+	local poisonGreen = Color3.fromRGB(80, 220, 50)
+	local poisonDark = Color3.fromRGB(40, 150, 20)
+	local poisonYellow = Color3.fromRGB(160, 230, 50)
 
-	-- Inner ring
+	-- 1) Главное расширяющееся кольцо
+	makeExpandingRing(origin, poisonGreen, radius, 0.5, 0.5, 2)
+
+	-- 2) Внутреннее кольцо
 	task.delay(0.05, function()
-		makeRing(origin, poisonDark, radius * 0.6, 0.6)
+		makeExpandingRing(origin, poisonDark, radius * 0.6, 0.4, 0.4, 1)
 	end)
 
-	-- Flash
-	makeFlash(origin, poisonGreen, radius * 0.4, 0.3)
+	-- 3) Зелёная вспышка
+	makeBigFlash(origin, poisonGreen, 3, 4, 0.4)
 
-	-- Poison ground zone
-	makeGroundDecal(origin, poisonDark, radius, lifetime)
+	-- 4) Зелёный декал на земле (живёт 3 сек)
+	local lifetime = 3.0
+	local decal = Instance.new("Part")
+	decal.Name = "VFX_PoisonZone"
+	decal.Shape = Enum.PartType.Cylinder
+	decal.Anchored = true
+	decal.CanCollide = false
+	decal.CanQuery = false
+	decal.CanTouch = false
+	decal.Material = Enum.Material.Neon
+	decal.Color = poisonDark
+	decal.Transparency = 0.5
+	decal.Size = Vector3.new(0.3, radius * 2, radius * 2)
+	decal.CFrame = CFrame.new(origin.X, origin.Y - 0.2, origin.Z)
+		* CFrame.Angles(0, 0, math.rad(90))
+	decal.Parent = getVfxFolder()
 
-	-- Poison cloud particles
-	local particleAnchor = Instance.new("Part")
-	particleAnchor.Name = "VFX_PoisonCloud"
-	particleAnchor.Anchored = true
-	particleAnchor.CanCollide = false
-	particleAnchor.CanQuery = false
-	particleAnchor.CanTouch = false
-	particleAnchor.Transparency = 1
-	particleAnchor.Size = Vector3.new(radius * 2, 3, radius * 2)
-	particleAnchor.CFrame = CFrame.new(origin)
-	particleAnchor.Parent = getVfxFolder()
+	task.delay(lifetime * 0.6, function()
+		if decal.Parent then
+			TweenService:Create(decal, TweenInfo.new(
+				lifetime * 0.4, Enum.EasingStyle.Linear
+			), { Transparency = 1 }):Play()
+		end
+	end)
+	cleanup(decal, lifetime + 0.2)
 
-	-- Green toxic particles burst
-	makeParticleBurst(
-		particleAnchor,
-		poisonGreen,
-		poisonDark,
-		35,
-		lifetime
-	)
+	-- 5) Ядовитое облако частиц (lingering)
+	local cloudAnchor = makeAnchor(origin, Vector3.new(radius * 1.5, 4, radius * 1.5))
 
-	-- Lingering poison cloud
 	local cloud = Instance.new("ParticleEmitter")
-	cloud.Name = "VFX_PoisonMist"
-	cloud.Color = ColorSequence.new(poisonGreen, poisonDark)
+	cloud.Name = "VFX_PoisonCloud"
+	cloud.Texture = SMOKE_TEXTURE
+	cloud.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, poisonGreen),
+		ColorSequenceKeypoint.new(0.5, poisonYellow),
+		ColorSequenceKeypoint.new(1, poisonDark),
+	})
 	cloud.Size = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 3),
-		NumberSequenceKeypoint.new(0.5, 5),
-		NumberSequenceKeypoint.new(1, 6),
+		NumberSequenceKeypoint.new(0, 4),
+		NumberSequenceKeypoint.new(0.5, 7),
+		NumberSequenceKeypoint.new(1, 9),
 	})
 	cloud.Transparency = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 0.6),
-		NumberSequenceKeypoint.new(0.5, 0.75),
+		NumberSequenceKeypoint.new(0, 0.4),
+		NumberSequenceKeypoint.new(0.5, 0.6),
 		NumberSequenceKeypoint.new(1, 1),
 	})
 	cloud.Lifetime = NumberRange.new(1.0, 2.0)
-	cloud.Speed = NumberRange.new(1, 4)
-	cloud.SpreadAngle = Vector2.new(180, 40)
-	cloud.Rate = 15
-	cloud.RotSpeed = NumberRange.new(-40, 40)
-	cloud.LightEmission = 0.3
-	cloud.LightInfluence = 0.5
-	cloud.Parent = particleAnchor
+	cloud.Speed = NumberRange.new(2, 6)
+	cloud.SpreadAngle = Vector2.new(180, 50)
+	cloud.Acceleration = Vector3.new(0, 3, 0)
+	cloud.Rate = 20
+	cloud.RotSpeed = NumberRange.new(-30, 30)
+	cloud.LightEmission = 0.4
+	cloud.LightInfluence = 0.3
+	cloud.Parent = cloudAnchor
 
-	-- Drip particles (falling down)
+	-- Burst + lingering
+	cloud:Emit(30)
+
+	-- 6) Капающие частицы (drips)
 	local drips = Instance.new("ParticleEmitter")
 	drips.Name = "VFX_PoisonDrips"
-	drips.Color = ColorSequence.new(poisonGreen)
+	drips.Texture = PARTICLE_TEXTURE
+	drips.Color = ColorSequence.new(poisonGreen, poisonYellow)
 	drips.Size = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 0.4),
+		NumberSequenceKeypoint.new(0, 0.6),
 		NumberSequenceKeypoint.new(1, 0.1),
 	})
 	drips.Transparency = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 0.2),
+		NumberSequenceKeypoint.new(0, 0),
 		NumberSequenceKeypoint.new(1, 1),
 	})
-	drips.Lifetime = NumberRange.new(0.5, 1.0)
-	drips.Speed = NumberRange.new(0, 2)
-	drips.Acceleration = Vector3.new(0, -10, 0)
+	drips.Lifetime = NumberRange.new(0.5, 1.2)
+	drips.Speed = NumberRange.new(1, 3)
+	drips.Acceleration = Vector3.new(0, -15, 0)
 	drips.SpreadAngle = Vector2.new(180, 180)
-	drips.Rate = 10
+	drips.Rate = 12
 	drips.LightEmission = 0.5
-	drips.Parent = particleAnchor
+	drips.LightInfluence = 0.2
+	drips.Parent = cloudAnchor
 
-	-- Stop emitting after a short time, then cleanup
-	task.delay(lifetime * 0.6, function()
+	-- Отключаем continuous emission через 1.5 сек
+	task.delay(1.5, function()
 		cloud.Rate = 0
 		drips.Rate = 0
 	end)
 
-	task.delay(lifetime + 1, function()
-		if particleAnchor.Parent then particleAnchor:Destroy() end
-	end)
+	cleanup(cloudAnchor, lifetime + 1)
+
+	-- 7) Пузыри яда (маленькие зелёные шарики поднимаются)
+	for i = 1, 6 do
+		local angle = (i / 6) * math.pi * 2 + math.random() * 0.8
+		local dist = 2 + math.random() * (radius * 0.5)
+		local bubblePos = origin + Vector3.new(
+			math.cos(angle) * dist,
+			0.5,
+			math.sin(angle) * dist
+		)
+
+		local bubble = Instance.new("Part")
+		bubble.Name = "VFX_PoisonBubble"
+		bubble.Shape = Enum.PartType.Ball
+		bubble.Anchored = true
+		bubble.CanCollide = false
+		bubble.CanQuery = false
+		bubble.CanTouch = false
+		bubble.Material = Enum.Material.Neon
+		bubble.Color = poisonGreen
+		bubble.Transparency = 0.3
+		local sz = 0.5 + math.random() * 0.8
+		bubble.Size = Vector3.new(sz, sz, sz)
+		bubble.CFrame = CFrame.new(bubblePos)
+		bubble.Parent = getVfxFolder()
+
+		TweenService:Create(bubble, TweenInfo.new(
+			1.0 + math.random() * 0.5,
+			Enum.EasingStyle.Sine,
+			Enum.EasingDirection.Out
+		), {
+			CFrame = CFrame.new(bubblePos + Vector3.new(0, 4 + math.random() * 3, 0)),
+			Size = Vector3.new(sz * 1.5, sz * 1.5, sz * 1.5),
+			Transparency = 1,
+		}):Play()
+
+		cleanup(bubble, 2)
+	end
 end
 
 ----------------------------------------------------------------
@@ -504,52 +556,89 @@ end
 ----------------------------------------------------------------
 
 function AbilityVFX.EchoSlam(origin: Vector3, radius: number, enemyCount: number)
-	local slamOrange = Color3.fromRGB(220, 150, 60)
-	local slamBrown = Color3.fromRGB(160, 100, 40)
-	local lifetime = 1.0
+	log("EchoSlam at (%.1f, %.1f, %.1f) r=%d enemies=%d", origin.X, origin.Y, origin.Z, radius, enemyCount)
 
-	-- Main shockwave ring (bigger with more enemies)
-	local scaledRadius = radius + math.min(enemyCount * 0.5, 10)
-	makeRing(origin, slamOrange, scaledRadius, 0.7)
+	local slamOrange = Color3.fromRGB(230, 160, 50)
+	local slamBrown = Color3.fromRGB(180, 110, 40)
+	local slamYellow = Color3.fromRGB(255, 200, 80)
 
-	-- Secondary ring
-	task.delay(0.05, function()
-		makeRing(origin, slamBrown, scaledRadius * 0.5, 0.5)
+	-- Скейлим радиус от числа врагов
+	local vfxRadius = radius + math.min(enemyCount * 0.5, 10)
+
+	-- 1) Главная ударная волна
+	makeExpandingRing(origin, slamOrange, vfxRadius, 0.4, 0.4, 3)
+
+	-- 2) Второе кольцо (delayed)
+	task.delay(0.08, function()
+		makeExpandingRing(origin, slamBrown, vfxRadius * 0.6, 0.35, 0.3, 2)
 	end)
 
-	-- Ground impact flash
-	makeFlash(origin, slamOrange, radius * 0.8, 0.3)
+	-- 3) Вспышка удара
+	makeBigFlash(origin, slamYellow, 5, 6, 0.4)
 
-	-- Ground crack decal
-	makeGroundDecal(origin, slamBrown, radius * 0.8, lifetime)
+	-- 4) Земляной декал (трещина)
+	local crackDecal = Instance.new("Part")
+	crackDecal.Name = "VFX_EchoCrack"
+	crackDecal.Shape = Enum.PartType.Cylinder
+	crackDecal.Anchored = true
+	crackDecal.CanCollide = false
+	crackDecal.CanQuery = false
+	crackDecal.CanTouch = false
+	crackDecal.Material = Enum.Material.Slate
+	crackDecal.Color = slamBrown
+	crackDecal.Transparency = 0.2
+	local crackR = radius * 0.7
+	crackDecal.Size = Vector3.new(0.4, crackR * 2, crackR * 2)
+	crackDecal.CFrame = CFrame.new(origin.X, origin.Y - 0.3, origin.Z)
+		* CFrame.Angles(0, 0, math.rad(90))
+	crackDecal.Parent = getVfxFolder()
 
-	-- Impact particles
-	local particleAnchor = Instance.new("Part")
-	particleAnchor.Name = "VFX_EchoSlamParticles"
-	particleAnchor.Anchored = true
-	particleAnchor.CanCollide = false
-	particleAnchor.CanQuery = false
-	particleAnchor.CanTouch = false
-	particleAnchor.Transparency = 1
-	particleAnchor.Size = Vector3.new(1, 1, 1)
-	particleAnchor.CFrame = CFrame.new(origin)
-	particleAnchor.Parent = getVfxFolder()
+	task.delay(0.8, function()
+		if crackDecal.Parent then
+			TweenService:Create(crackDecal, TweenInfo.new(
+				0.5, Enum.EasingStyle.Linear
+			), { Transparency = 1 }):Play()
+		end
+	end)
+	cleanup(crackDecal, 1.5)
 
-	-- Dirt/debris burst (more particles for more enemies)
-	local particleCount = 15 + math.min(enemyCount * 3, 40)
-	makeParticleBurst(
-		particleAnchor,
-		slamOrange,
-		slamBrown,
-		particleCount,
-		lifetime
-	)
+	-- 5) Пыль и обломки (частицы)
+	local dustAnchor = makeAnchor(origin, Vector3.new(3, 3, 3))
 
-	-- Ground debris (small rising rocks)
-	local rockCount = math.min(4 + enemyCount, 12)
+	local dust = Instance.new("ParticleEmitter")
+	dust.Name = "VFX_EchoDust"
+	dust.Texture = SMOKE_TEXTURE
+	dust.Color = ColorSequence.new(slamOrange, slamBrown)
+	dust.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 2),
+		NumberSequenceKeypoint.new(0.5, 4),
+		NumberSequenceKeypoint.new(1, 6),
+	})
+	dust.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.2),
+		NumberSequenceKeypoint.new(0.6, 0.5),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	dust.Lifetime = NumberRange.new(0.5, 1.2)
+	dust.Speed = NumberRange.new(10, 30)
+	dust.SpreadAngle = Vector2.new(180, 40)
+	dust.Rate = 0
+	dust.RotSpeed = NumberRange.new(-60, 60)
+	dust.LightEmission = 0.3
+	dust.LightInfluence = 0.5
+	dust.Parent = dustAnchor
+
+	-- Больше врагов = больше частиц
+	local particleCount = 20 + math.min(enemyCount * 4, 50)
+	dust:Emit(particleCount)
+
+	cleanup(dustAnchor, 2)
+
+	-- 6) Каменные обломки (Part'ы вылетают вверх)
+	local rockCount = math.min(5 + enemyCount, 14)
 	for i = 1, rockCount do
 		local angle = (i / rockCount) * math.pi * 2 + math.random() * 0.5
-		local dist = 2 + math.random() * (radius * 0.6)
+		local dist = 1.5 + math.random() * (radius * 0.5)
 		local rockPos = origin + Vector3.new(
 			math.cos(angle) * dist,
 			0.3,
@@ -557,51 +646,49 @@ function AbilityVFX.EchoSlam(origin: Vector3, radius: number, enemyCount: number
 		)
 
 		local rock = Instance.new("Part")
-		rock.Name = "VFX_Debris"
+		rock.Name = "VFX_Rock"
 		rock.Anchored = true
 		rock.CanCollide = false
 		rock.CanQuery = false
 		rock.CanTouch = false
 		rock.Material = Enum.Material.Slate
-		rock.Color = slamBrown
-		rock.Transparency = 0
-		local sz = 0.4 + math.random() * 0.6
-		rock.Size = Vector3.new(sz, sz, sz)
-		rock.CFrame = CFrame.new(rockPos) * CFrame.Angles(
-			math.rad(math.random(0, 360)),
-			math.rad(math.random(0, 360)),
-			math.rad(math.random(0, 360))
+		rock.Color = Color3.fromRGB(
+			120 + math.random(0, 60),
+			80 + math.random(0, 40),
+			40 + math.random(0, 20)
 		)
+		local sz = 0.5 + math.random() * 0.8
+		rock.Size = Vector3.new(sz, sz, sz)
+		rock.CFrame = CFrame.new(rockPos)
+			* CFrame.Angles(
+				math.rad(math.random(0, 360)),
+				math.rad(math.random(0, 360)),
+				math.rad(math.random(0, 360))
+			)
 		rock.Parent = getVfxFolder()
 
-		-- Launch upward
-		local peakY = 3 + math.random() * 4
+		local peakY = 4 + math.random() * 6
+		-- Вверх
 		TweenService:Create(rock, TweenInfo.new(
 			0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out
 		), {
 			CFrame = rock.CFrame + Vector3.new(0, peakY, 0),
 		}):Play()
 
-		-- Fall back down and fade
+		-- Вниз + fade
 		task.delay(0.25, function()
 			if rock.Parent then
 				TweenService:Create(rock, TweenInfo.new(
-					0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.In
+					0.4, Enum.EasingStyle.Quad, Enum.EasingDirection.In
 				), {
-					CFrame = rock.CFrame + Vector3.new(0, -peakY * 0.8, 0),
-					Transparency = 0.8,
+					CFrame = rock.CFrame + Vector3.new(0, -peakY * 0.7, 0),
+					Transparency = 0.7,
 				}):Play()
 			end
 		end)
 
-		task.delay(lifetime, function()
-			if rock.Parent then rock:Destroy() end
-		end)
+		cleanup(rock, 1.2)
 	end
-
-	task.delay(lifetime + 0.5, function()
-		if particleAnchor.Parent then particleAnchor:Destroy() end
-	end)
 end
 
 ----------------------------------------------------------------
@@ -609,56 +696,52 @@ end
 ----------------------------------------------------------------
 
 function AbilityVFX.Whirlwind(origin: Vector3, radius: number)
-	local windGray = Color3.fromRGB(200, 210, 230)
-	local windBlue = Color3.fromRGB(160, 180, 220)
-	local lifetime = 1.0
+	log("Whirlwind at (%.1f, %.1f, %.1f) r=%d", origin.X, origin.Y, origin.Z, radius)
 
-	-- Expanding ring
-	makeRing(origin, windGray, radius, 0.7)
+	local windBlue = Color3.fromRGB(160, 190, 230)
+	local windWhite = Color3.fromRGB(210, 220, 240)
 
-	-- Central wind particles
-	local particleAnchor = Instance.new("Part")
-	particleAnchor.Name = "VFX_WhirlwindCenter"
-	particleAnchor.Anchored = true
-	particleAnchor.CanCollide = false
-	particleAnchor.CanQuery = false
-	particleAnchor.CanTouch = false
-	particleAnchor.Transparency = 1
-	particleAnchor.Size = Vector3.new(radius * 2, 4, radius * 2)
-	particleAnchor.CFrame = CFrame.new(origin)
-	particleAnchor.Parent = getVfxFolder()
+	-- 1) Расширяющееся кольцо
+	makeExpandingRing(origin, windBlue, radius, 0.5, 0.4, 1.5)
 
-	-- Wind swirl particles
-	local windEmitter = Instance.new("ParticleEmitter")
-	windEmitter.Name = "VFX_WindSwirl"
-	windEmitter.Color = ColorSequence.new(windGray, windBlue)
-	windEmitter.Size = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 1),
-		NumberSequenceKeypoint.new(0.3, 2),
-		NumberSequenceKeypoint.new(1, 0.5),
-	})
-	windEmitter.Transparency = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 0.4),
-		NumberSequenceKeypoint.new(0.5, 0.6),
+	-- 2) Вихревые частицы
+	local windAnchor = makeAnchor(origin, Vector3.new(radius * 2, 5, radius * 2))
+
+	local windParticles = Instance.new("ParticleEmitter")
+	windParticles.Name = "VFX_Wind"
+	windParticles.Texture = SMOKE_TEXTURE
+	windParticles.Color = ColorSequence.new(windBlue, windWhite)
+	windParticles.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1.5),
+		NumberSequenceKeypoint.new(0.4, 3),
 		NumberSequenceKeypoint.new(1, 1),
 	})
-	windEmitter.Lifetime = NumberRange.new(0.3, 0.8)
-	windEmitter.Speed = NumberRange.new(6, 15)
-	windEmitter.SpreadAngle = Vector2.new(180, 30)
-	windEmitter.Rate = 0
-	windEmitter.RotSpeed = NumberRange.new(-300, 300)
-	windEmitter.LightEmission = 0.3
-	windEmitter.LightInfluence = 0.5
-	windEmitter.Parent = particleAnchor
+	windParticles.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.3),
+		NumberSequenceKeypoint.new(0.5, 0.5),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	windParticles.Lifetime = NumberRange.new(0.3, 0.8)
+	windParticles.Speed = NumberRange.new(8, 20)
+	windParticles.SpreadAngle = Vector2.new(180, 50)
+	windParticles.Rate = 0
+	windParticles.RotSpeed = NumberRange.new(-300, 300)
+	windParticles.LightEmission = 0.3
+	windParticles.LightInfluence = 0.5
+	windParticles.Parent = windAnchor
 
-	windEmitter:Emit(30)
+	windParticles:Emit(35)
 
-	-- Orbiting wind arcs (spinning parts around player)
-	local arcCount = 6
+	cleanup(windAnchor, 2)
+
+	-- 3) Вращающиеся ветровые дуги
+	local arcCount = 8
+	local spinDuration = 0.8
+
 	for i = 1, arcCount do
 		local startAngle = (i / arcCount) * math.pi * 2
-		local arcDist = radius * 0.5 + math.random() * (radius * 0.4)
-		local arcHeight = 1 + math.random() * 3
+		local arcDist = radius * 0.4 + math.random() * (radius * 0.4)
+		local arcHeight = 0.5 + math.random() * 4
 
 		local arc = Instance.new("Part")
 		arc.Name = "VFX_WindArc"
@@ -668,41 +751,59 @@ function AbilityVFX.Whirlwind(origin: Vector3, radius: number)
 		arc.CanTouch = false
 		arc.Material = Enum.Material.Neon
 		arc.Color = windBlue
-		arc.Transparency = 0.4
-		arc.Size = Vector3.new(0.3, 0.3, 2 + math.random() * 2)
+		arc.Transparency = 0.3
+		arc.Size = Vector3.new(0.4, 0.4, 2.5 + math.random() * 2)
 		arc.Parent = getVfxFolder()
 
-		-- Spin around origin
-		local totalRotation = math.pi * (2 + math.random() * 2)
-		local spinDuration = lifetime * 0.8
+		local totalRotation = math.pi * (3 + math.random() * 2)
 
 		task.spawn(function()
 			local startTime = os.clock()
-			local conn
-			conn = game:GetService("RunService").Heartbeat:Connect(function()
+			local conn: RBXScriptConnection? = nil
+			conn = RunService.Heartbeat:Connect(function()
 				local elapsed = os.clock() - startTime
 				if elapsed > spinDuration or not arc.Parent then
-					if conn then conn:Disconnect() end
+					if conn then conn:Disconnect(); conn = nil end
 					if arc.Parent then arc:Destroy() end
 					return
 				end
 				local t = elapsed / spinDuration
 				local angle = startAngle + totalRotation * t
-				local currentDist = arcDist * (1 - t * 0.3)
+				local currentDist = arcDist * (1 - t * 0.2)
 				local pos = origin + Vector3.new(
 					math.cos(angle) * currentDist,
-					arcHeight * (1 - t * 0.5),
+					arcHeight * (1 - t * 0.3),
 					math.sin(angle) * currentDist
 				)
 				arc.CFrame = CFrame.lookAt(pos, origin) * CFrame.Angles(0, math.rad(90), 0)
-				arc.Transparency = 0.4 + t * 0.6
+				arc.Transparency = 0.3 + t * 0.7
 			end)
 		end)
 	end
 
-	task.delay(lifetime + 0.5, function()
-		if particleAnchor.Parent then particleAnchor:Destroy() end
-	end)
+	-- 4) Центральный столб воздуха (полупрозрачный цилиндр)
+	local pillar = Instance.new("Part")
+	pillar.Name = "VFX_WindPillar"
+	pillar.Shape = Enum.PartType.Cylinder
+	pillar.Anchored = true
+	pillar.CanCollide = false
+	pillar.CanQuery = false
+	pillar.CanTouch = false
+	pillar.Material = Enum.Material.ForceField
+	pillar.Color = windBlue
+	pillar.Transparency = 0.7
+	pillar.Size = Vector3.new(8, radius * 1.5, radius * 1.5)
+	pillar.CFrame = CFrame.new(origin.X, origin.Y + 4, origin.Z)
+	pillar.Parent = getVfxFolder()
+
+	TweenService:Create(pillar, TweenInfo.new(
+		0.6, Enum.EasingStyle.Quad, Enum.EasingDirection.Out
+	), {
+		Size = Vector3.new(12, radius * 0.5, radius * 0.5),
+		Transparency = 1,
+	}):Play()
+
+	cleanup(pillar, 1)
 end
 
 ----------------------------------------------------------------
@@ -714,11 +815,13 @@ function AbilityVFX.HealPulse(character: Model?)
 	local hrp = character:FindFirstChild("HumanoidRootPart")
 	if not hrp or not hrp:IsA("BasePart") then return end
 
-	local healGreen = Color3.fromRGB(100, 255, 140)
-	local healWhite = Color3.fromRGB(200, 255, 220)
-	local lifetime = 1.5
+	local pos = hrp.Position
+	log("HealPulse for %s", character.Name)
 
-	-- Glow around player
+	local healGreen = Color3.fromRGB(80, 255, 120)
+	local healWhite = Color3.fromRGB(200, 255, 210)
+
+	-- 1) Зелёная светящаяся сфера вокруг игрока
 	local glow = Instance.new("Part")
 	glow.Name = "VFX_HealGlow"
 	glow.Shape = Enum.PartType.Ball
@@ -728,99 +831,118 @@ function AbilityVFX.HealPulse(character: Model?)
 	glow.CanTouch = false
 	glow.Material = Enum.Material.Neon
 	glow.Color = healGreen
-	glow.Transparency = 0.6
-	glow.Size = Vector3.new(6, 6, 6)
-	glow.CFrame = CFrame.new(hrp.Position)
+	glow.Transparency = 0.4
+	glow.Size = Vector3.new(7, 7, 7)
+	glow.CFrame = CFrame.new(pos)
 	glow.Parent = getVfxFolder()
 
 	local healLight = Instance.new("PointLight")
-	healLight.Brightness = 2
+	healLight.Brightness = 4
 	healLight.Color = healGreen
-	healLight.Range = 16
+	healLight.Range = 20
 	healLight.Parent = glow
 
-	-- Expand and fade
 	TweenService:Create(glow, TweenInfo.new(
-		lifetime,
-		Enum.EasingStyle.Quad,
-		Enum.EasingDirection.Out
+		1.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out
 	), {
-		Size = Vector3.new(10, 10, 10),
+		Size = Vector3.new(12, 12, 12),
 		Transparency = 1,
 	}):Play()
 
 	TweenService:Create(healLight, TweenInfo.new(
-		lifetime,
-		Enum.EasingStyle.Quad,
-		Enum.EasingDirection.Out
+		1.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out
 	), {
 		Brightness = 0,
 	}):Play()
 
-	-- Rising heal particles
-	local emitter = Instance.new("ParticleEmitter")
-	emitter.Name = "VFX_HealParticles"
-	emitter.Color = ColorSequence.new(healGreen, healWhite)
-	emitter.Size = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 0.8),
-		NumberSequenceKeypoint.new(0.5, 1.2),
+	-- 2) Восходящие частицы (лечение)
+	local healParticles = Instance.new("ParticleEmitter")
+	healParticles.Name = "VFX_HealUp"
+	healParticles.Texture = PARTICLE_TEXTURE
+	healParticles.Color = ColorSequence.new(healGreen, healWhite)
+	healParticles.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1),
+		NumberSequenceKeypoint.new(0.5, 1.5),
 		NumberSequenceKeypoint.new(1, 0),
 	})
-	emitter.Transparency = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 0.1),
-		NumberSequenceKeypoint.new(0.7, 0.4),
+	healParticles.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0),
+		NumberSequenceKeypoint.new(0.6, 0.3),
 		NumberSequenceKeypoint.new(1, 1),
 	})
-	emitter.Lifetime = NumberRange.new(0.6, 1.2)
-	emitter.Speed = NumberRange.new(3, 8)
-	emitter.SpreadAngle = Vector2.new(40, 10)
-	emitter.Rate = 0
-	emitter.RotSpeed = NumberRange.new(-60, 60)
-	emitter.LightEmission = 0.7
-	emitter.LightInfluence = 0.2
-	-- Particles go upward
-	emitter.EmissionDirection = Enum.NormalId.Top
-	emitter.Parent = glow
+	healParticles.Lifetime = NumberRange.new(0.5, 1.2)
+	healParticles.Speed = NumberRange.new(5, 12)
+	healParticles.SpreadAngle = Vector2.new(30, 15)
+	healParticles.EmissionDirection = Enum.NormalId.Top
+	healParticles.Rate = 0
+	healParticles.RotSpeed = NumberRange.new(-60, 60)
+	healParticles.LightEmission = 0.8
+	healParticles.LightInfluence = 0.1
+	healParticles.Parent = glow
 
-	emitter:Emit(25)
+	healParticles:Emit(30)
 
-	-- Plus sign particles (cross shape rising up)
+	cleanup(glow, 2.5)
+
+	-- 3) Кольцо лечения (расширяется от игрока)
+	makeExpandingRing(pos, healGreen, 8, 0.5, 0.4, 1)
+
+	-- 4) Кресты «+» (символ лечения)
 	for _, offset in ipairs({
-		Vector3.new(1.5, 0, 0), Vector3.new(-1.5, 0, 0),
-		Vector3.new(0, 0, 1.5), Vector3.new(0, 0, -1.5),
-		Vector3.new(0, 1.5, 0),
+		Vector3.new(2, 1, 0),
+		Vector3.new(-2, 1.5, 0),
+		Vector3.new(0, 1, 2),
+		Vector3.new(0, 2, -2),
 	}) do
-		local plus = Instance.new("Part")
-		plus.Name = "VFX_HealPlus"
-		plus.Anchored = true
-		plus.CanCollide = false
-		plus.CanQuery = false
-		plus.CanTouch = false
-		plus.Material = Enum.Material.Neon
-		plus.Color = healWhite
-		plus.Transparency = 0.3
-		plus.Size = Vector3.new(0.3, 1.2, 0.3)
-		plus.CFrame = CFrame.new(hrp.Position + offset)
-		plus.Parent = getVfxFolder()
+		-- Горизонтальная палочка
+		local hBar = Instance.new("Part")
+		hBar.Name = "VFX_HealCross_H"
+		hBar.Anchored = true
+		hBar.CanCollide = false
+		hBar.CanQuery = false
+		hBar.CanTouch = false
+		hBar.Material = Enum.Material.Neon
+		hBar.Color = healWhite
+		hBar.Transparency = 0.1
+		hBar.Size = Vector3.new(1.6, 0.4, 0.4)
+		hBar.CFrame = CFrame.new(pos + offset)
+		hBar.Parent = getVfxFolder()
 
-		TweenService:Create(plus, TweenInfo.new(
-			lifetime * 0.8,
-			Enum.EasingStyle.Quad,
-			Enum.EasingDirection.Out
+		-- Вертикальная палочка
+		local vBar = Instance.new("Part")
+		vBar.Name = "VFX_HealCross_V"
+		vBar.Anchored = true
+		vBar.CanCollide = false
+		vBar.CanQuery = false
+		vBar.CanTouch = false
+		vBar.Material = Enum.Material.Neon
+		vBar.Color = healWhite
+		vBar.Transparency = 0.1
+		vBar.Size = Vector3.new(0.4, 1.6, 0.4)
+		vBar.CFrame = CFrame.new(pos + offset)
+		vBar.Parent = getVfxFolder()
+
+		-- Поднимаются вверх и растворяются
+		local rise = Vector3.new(0, 5 + math.random() * 3, 0)
+		TweenService:Create(hBar, TweenInfo.new(
+			1.0, Enum.EasingStyle.Quad, Enum.EasingDirection.Out
 		), {
-			CFrame = plus.CFrame + Vector3.new(0, 5, 0),
+			CFrame = hBar.CFrame + rise,
 			Transparency = 1,
-			Size = Vector3.new(0.15, 0.6, 0.15),
+			Size = Vector3.new(0.8, 0.2, 0.2),
 		}):Play()
 
-		task.delay(lifetime, function()
-			if plus.Parent then plus:Destroy() end
-		end)
-	end
+		TweenService:Create(vBar, TweenInfo.new(
+			1.0, Enum.EasingStyle.Quad, Enum.EasingDirection.Out
+		), {
+			CFrame = vBar.CFrame + rise,
+			Transparency = 1,
+			Size = Vector3.new(0.2, 0.8, 0.2),
+		}):Play()
 
-	task.delay(lifetime + 0.5, function()
-		if glow.Parent then glow:Destroy() end
-	end)
+		cleanup(hBar, 1.5)
+		cleanup(vBar, 1.5)
+	end
 end
 
 return AbilityVFX

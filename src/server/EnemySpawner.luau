@@ -566,32 +566,42 @@ local function updatePool(player: Player, enemies: { [Part]: EnemyEntry }, dt: n
 		end
 
 		-- Patch 19: визуальный тинт для статусных эффектов (freeze / poison).
-		-- На Low-графике меняем Color самого Part'а.
-		-- На High-графике тинтим Primary-часть скина.
-		local tintTarget: BasePart = entry.part
-		if entry.skin and entry.skin.PrimaryPart then
-			tintTarget = entry.skin.PrimaryPart
-		end
-
+		-- Тинтим hitbox-Part (Low) + все BasePart'ы в скине (High).
 		local isFrozen = now < entry.slowedUntil and entry.slowFactor <= 0.001
 		local isPoisoned = now < entry.poisonedUntil
 		local isSlowed = now < entry.slowedUntil and entry.slowFactor > 0.001
 
+		local statusColor: Color3
+		local statusMaterial: Enum.Material
 		if isFrozen then
-			tintTarget.Color = Color3.fromRGB(140, 210, 255)
-			tintTarget.Material = Enum.Material.Ice
+			statusColor = Color3.fromRGB(140, 210, 255)
+			statusMaterial = Enum.Material.Ice
 		elseif isPoisoned and isSlowed then
-			tintTarget.Color = Color3.fromRGB(100, 180, 140)
-			tintTarget.Material = Enum.Material.Neon
+			statusColor = Color3.fromRGB(100, 180, 140)
+			statusMaterial = Enum.Material.Neon
 		elseif isPoisoned then
-			tintTarget.Color = Color3.fromRGB(80, 200, 60)
-			tintTarget.Material = Enum.Material.Neon
+			statusColor = Color3.fromRGB(80, 200, 60)
+			statusMaterial = Enum.Material.Neon
 		elseif isSlowed then
-			tintTarget.Color = Color3.fromRGB(160, 220, 255)
-			tintTarget.Material = Enum.Material.SmoothPlastic
+			statusColor = Color3.fromRGB(160, 220, 255)
+			statusMaterial = Enum.Material.SmoothPlastic
 		else
-			tintTarget.Color = entry.stats.color
-			tintTarget.Material = Enum.Material.Plastic
+			statusColor = entry.stats.color
+			statusMaterial = Enum.Material.Plastic
+		end
+
+		-- Применяем к hitbox Part'у
+		entry.part.Color = statusColor
+		entry.part.Material = statusMaterial
+
+		-- Применяем ко всем частям скина (если есть)
+		if entry.skin then
+			for _, desc in ipairs(entry.skin:GetDescendants()) do
+				if desc:IsA("BasePart") then
+					desc.Color = statusColor
+					desc.Material = statusMaterial
+				end
+			end
 		end
 	end
 end
