@@ -564,6 +564,35 @@ local function updatePool(player: Player, enemies: { [Part]: EnemyEntry }, dt: n
 				entry.skin:PivotTo(CFrame.lookAt(newPos, lookTarget))
 			end
 		end
+
+		-- Patch 19: визуальный тинт для статусных эффектов (freeze / poison).
+		-- На Low-графике меняем Color самого Part'а.
+		-- На High-графике тинтим Primary-часть скина.
+		local tintTarget: BasePart = entry.part
+		if entry.skin and entry.skin.PrimaryPart then
+			tintTarget = entry.skin.PrimaryPart
+		end
+
+		local isFrozen = now < entry.slowedUntil and entry.slowFactor <= 0.001
+		local isPoisoned = now < entry.poisonedUntil
+		local isSlowed = now < entry.slowedUntil and entry.slowFactor > 0.001
+
+		if isFrozen then
+			tintTarget.Color = Color3.fromRGB(140, 210, 255)
+			tintTarget.Material = Enum.Material.Ice
+		elseif isPoisoned and isSlowed then
+			tintTarget.Color = Color3.fromRGB(100, 180, 140)
+			tintTarget.Material = Enum.Material.Neon
+		elseif isPoisoned then
+			tintTarget.Color = Color3.fromRGB(80, 200, 60)
+			tintTarget.Material = Enum.Material.Neon
+		elseif isSlowed then
+			tintTarget.Color = Color3.fromRGB(160, 220, 255)
+			tintTarget.Material = Enum.Material.SmoothPlastic
+		else
+			tintTarget.Color = entry.stats.color
+			tintTarget.Material = Enum.Material.Plastic
+		end
 	end
 end
 

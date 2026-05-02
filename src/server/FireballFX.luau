@@ -48,6 +48,9 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 local Workspace = game:GetService("Workspace")
 
+local Server = script.Parent
+local AbilityVFX = require(Server:WaitForChild("AbilityVFX"))
+
 local FireballFX = {}
 
 local FOLDER_NAME = "FireballFX"
@@ -303,6 +306,9 @@ function FireballFX.Spawn(player: Player, targetPos: Vector3, opts: SpawnOpts?):
 			if crater.Parent then crater:Destroy() end
 			if sphere.Parent then sphere:Destroy() end
 		end)
+
+		-- Patch 19: explosion VFX on landing.
+		AbilityVFX.FireballExplosion(targetPos, radius)
 
 		if o.onLanded then
 			task.spawn(o.onLanded)

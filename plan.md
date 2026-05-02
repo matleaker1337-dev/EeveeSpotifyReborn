@@ -257,6 +257,67 @@ MVP завершён, если есть:
 > Сверху самое новое. Каждая запись = одна выдача кода (ZIP).
 > Формат: что сделано · как работает · где искать в коде · что осталось открытым.
 
+### Patch 19 — VFX для всех способностей + визуальные статусы на врагах _(2026-05-02)_
+
+**Запрос:** все способности должны иметь реальные визуальные эффекты — взрыв файрбола с AOE, ледяной импульс, ядовитое облако, ударная волна, вихрь, лечение. Враги под статусами должны визуально отличаться.
+
+**Реализация:**
+
+#### 1. Новый модуль `server/AbilityVFX.luau`
+
+Серверные Part-based + ParticleEmitter + Light эффекты для каждой способности. Все VFX самоуничтожаются через заданное время. Реплицируются на клиент автоматически через Workspace.
+
+- **`FireballExplosion(position, radius)`** — огненная вспышка (Neon Ball + PointLight brightness=3), два расширяющихся кольца (Cylinder, Neon), burst из 40 огненных частиц (ParticleEmitter, SpreadAngle=180), 20 частиц дыма (тёмные, медленнее, дольше). Вызывается из `FireballFX.Spawn` в момент приземления.
+
+- **`TimeLockPulse(origin, radius, duration)`** — голубое расширяющееся кольцо (iceBlue), внутреннее бирюзовое кольцо, центральная вспышка, полупрозрачный ледяной декал на земле (живёт весь duration). 8 ледяных осколков (Part, Material=Ice) вылетают из земли через Back-easing и тают к концу duration. 30 ледяных частиц (ParticleEmitter).
+
+- **`PoisonNova(origin, radius)`** — зелёное расширяющееся кольцо, тёмно-зелёное внутреннее, зелёный декал на земле (2.5 сек). Burst из 35 зелёных частиц + lingering cloud (Rate=15, затухает через 60% lifetime) + drip-частицы (падающие капли с Acceleration.Y=-10).
+
+- **`EchoSlam(origin, radius, enemyCount)`** — оранжевое кольцо (радиус скейлится от числа врагов: `radius + min(count*0.5, 10)`), коричневое внутреннее кольцо, вспышка, земляной декал. Количество частиц = `15 + min(count*3, 40)`. Каменные обломки (Part, Material=Slate) вылетают вверх и падают — количество = `min(4+count, 12)`.
+
+- **`Whirlwind(origin, radius)`** — серо-голубое расширяющееся кольцо, 30 вихревых частиц, 6 вращающихся дуговых Part'ов (Material=Neon) орбитируют вокруг origin на Heartbeat, затухая через 0.8 * lifetime.
+
+- **`HealPulse(character)`** — зелёная Neon-сфера вокруг HRP (6→10 studs, fade-out), PointLight (brightness=2, range=16), 25 восходящих частиц (EmissionDirection=Top), 5 крестообразных Part'ов (Neon, healWhite) поднимаются и растворяются.
+
+#### 2. Обновление `server/FireballFX.luau`
+
+- `require(AbilityVFX)` и вызов `AbilityVFX.FireballExplosion(targetPos, radius)` в `tween.Completed` (прямо перед `onLanded`-колбэком). Теперь при приземлении файрбола: кратер + сфера хитбокса (Patch 18) + взрыв с частицами и светом (Patch 19).
+
+#### 3. Обновление `server/AbilitySystem.luau`
+
+- `require(AbilityVFX)`.
+- В `tryFire` каждый `kind` теперь вызывает соответствующий VFX:
+  - `TimeLock` → `AbilityVFX.TimeLockPulse(origin, radius, duration)`
+  - `PoisonNova` → `AbilityVFX.PoisonNova(origin, radius)`
+  - `EchoSlam` → `AbilityVFX.EchoSlam(origin, radius, #parts)`
+  - `Whirlwind` → `AbilityVFX.Whirlwind(origin, radius)`
+  - `HealPulse` → `AbilityVFX.HealPulse(player.Character)`
+- VFX вызываются ПОСЛЕ применения эффекта (урон / яд / фриз), чтобы не задерживать геймплей.
+
+#### 4. Обновление `server/EnemySpawner.luau` — визуальные статусы
+
+- В цикле `updatePool`, после обновления позиции и скина (шаг 2), добавлен тинт-блок:
+  - `isFrozen` (slowFactor ≤ 0.001) → `Color = (140, 210, 255)`, `Material = Ice`
+  - `isPoisoned + isSlowed` (оба активны) → `Color = (100, 180, 140)`, `Material = Neon`
+  - `isPoisoned` only → `Color = (80, 200, 60)`, `Material = Neon`
+  - `isSlowed` (не freeze) → `Color = (160, 220, 255)`, `Material = SmoothPlastic`
+  - Нет статуса → возврат к `entry.stats.color` + `Material = Plastic`
+- На High-графике тинтится `skin.PrimaryPart`, на Low — `entry.part`.
+
+**Где искать:**
+- `src/server/AbilityVFX.luau` — полный модуль VFX.
+- `src/server/FireballFX.luau:51-52, 310-311` — require + вызов explosion.
+- `src/server/AbilitySystem.luau:46, 108-109, 125-126, 140-141, 163-164, 178-179` — require + VFX в каждом kind.
+- `src/server/EnemySpawner.luau:568-596` — визуальный тинт по статусу.
+- `src/shared/Version.luau:17-18` — VERSION = "19".
+
+**Что осталось открытым:**
+- Звуковые эффекты (SFX) для каждой способности — пока нет.
+- Клиентские оптимизации VFX (сейчас всё серверное, реплицируется автоматически).
+- Camera shake на Echo Slam / Fireball взрыв — потребует клиентский ремоут.
+
+---
+
 ### Patch 18.5 — Fix огромного скейла BaseEnemy (учёт SpecialMesh.Scale) _(2026-05-01)_
 
 **Симптом:** на High-графике враги в Studio выглядели гигантскими (см. скриншот юзера — чёрные шипастые монстры в десятки раз больше игрока), несмотря на `SKIN_TARGET_HEIGHT = 5` из Patch 18.3.

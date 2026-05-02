@@ -43,6 +43,7 @@ local CombatSystem = require(Server:WaitForChild("CombatSystem"))
 local GameStateManager = require(Server:WaitForChild("GameStateManager"))
 local ProjectileSystem = require(Server:WaitForChild("ProjectileSystem"))
 local FireballFX = require(Server:WaitForChild("FireballFX"))
+local AbilityVFX = require(Server:WaitForChild("AbilityVFX"))
 
 local AbilitySystem = {}
 
@@ -104,6 +105,8 @@ local function tryFire(
 		-- игрок сам решает, когда лечиться. CD палится всегда.
 		local healAmount = params.healAmount or 30
 		hum.Health = math.min(maxHp, hum.Health + healAmount)
+		-- Patch 19: heal glow VFX.
+		AbilityVFX.HealPulse(player.Character)
 		log("%s heal_pulse +%d hp (%.0f/%.0f)", player.Name, healAmount, hum.Health, maxHp)
 		return true
 	end
@@ -121,6 +124,8 @@ local function tryFire(
 		for _, part in ipairs(parts) do
 			EnemySpawner.ApplySlow(player, part, duration, factor)
 		end
+		-- Patch 19: freeze AoE VFX.
+		AbilityVFX.TimeLockPulse(origin, radius, duration)
 		log("%s time_lock_pulse: %d enemies frozen for %.1fs", player.Name, #parts, duration)
 		return #parts > 0
 	end
@@ -134,6 +139,8 @@ local function tryFire(
 		for _, part in ipairs(parts) do
 			EnemySpawner.ApplyPoison(player, part, duration, dmgPerTick, interval)
 		end
+		-- Patch 19: poison cloud VFX.
+		AbilityVFX.PoisonNova(origin, radius)
 		log("%s poison_nova: %d enemies poisoned (%d/%.1fs * %.1fs)",
 			player.Name, #parts, dmgPerTick, interval, duration)
 		return #parts > 0
@@ -152,6 +159,8 @@ local function tryFire(
 		for _, part in ipairs(parts) do
 			CombatSystem.DealDamage(player, part, total)
 		end
+		-- Patch 19: shockwave VFX (scaled by enemy count).
+		AbilityVFX.EchoSlam(origin, radius, #parts)
 		log("%s echo_slam: %d enemies hit for %d each (base %d + %d*%d)",
 			player.Name, #parts, total, base, bonus, (#parts - 1))
 		return true
@@ -164,6 +173,8 @@ local function tryFire(
 		for _, part in ipairs(parts) do
 			CombatSystem.DealDamage(player, part, damage)
 		end
+		-- Patch 19: whirlwind VFX.
+		AbilityVFX.Whirlwind(origin, radius)
 		log("%s whirlwind: %d enemies hit for %d each", player.Name, #parts, damage)
 		return #parts > 0
 	end

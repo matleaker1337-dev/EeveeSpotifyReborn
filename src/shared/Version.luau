@@ -14,7 +14,8 @@ local Version = {}
 
 -- Patch 18.4 — добавлен сам этот модуль и UI-лейбл версии.
 -- Patch 18.5 — fix скейла BaseEnemy с учётом SpecialMesh.Scale.
-Version.VERSION = "18.5"
+-- Patch 19 — VFX для всех способностей + визуальные статусы на врагах.
+Version.VERSION = "19"
 
 -- Хелпер на случай, если UI хочет получить уже отформатированную строку.
 function Version.Display(): string
